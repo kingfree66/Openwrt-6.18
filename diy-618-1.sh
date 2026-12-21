@@ -32,12 +32,17 @@ git clone --depth 1 https://github.com/zzsj0928/luci-theme-liquid.git package/lu
 rm -rf package/luci-theme-glass
 git clone --depth 1 https://github.com/rchen14b/luci-theme-glass.git package/luci-theme-glass
 
-# atomdns（LianXia233 打包，替代 mosdns；预编译二进制包，版本钉 v1.0.1，升级时改 tag 并同步下面哈希）
+# atomdns（LianXia233 打包，替代 mosdns；预编译二进制包。打包者会删旧 release，钉版本必 404，故自动跟最新 release）
 rm -rf package/atomdns
-git clone --depth 1 https://github.com/LianXia233/atomdns-openwrt -b v1.0.1 package/atomdns
-# Makefile 的 PKG_HASH 表为空会退化 skip 校验，注入 x86_64 源包哈希（与 v1.0.1 release 的 SOURCE_SHA256SUMS 一致）
-sed -i 's|^PKG_HASH.x86_64:=.*|PKG_HASH.x86_64:=9ee68dea2b5a23a34a083e841c92aa09667884f7838c327f0f8cad65d5c0cec6|' package/atomdns/Makefile
-grep -q '^PKG_HASH.x86_64:=9ee68dea' package/atomdns/Makefile || { echo "atomdns PKG_HASH injection failed"; exit 1; }
+ATOMDNS_TAG=$(curl -s https://api.github.com/repos/LianXia233/atomdns-openwrt/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+[ -n "$ATOMDNS_TAG" ] || { echo "atomdns latest tag fetch failed"; exit 1; }
+git clone --depth 1 https://github.com/LianXia233/atomdns-openwrt -b "$ATOMDNS_TAG" package/atomdns
+# Makefile 的 PKG_HASH 表为空会退化 skip 校验，从该 release 的 SOURCE_SHA256SUMS 取 x86_64 源包哈希注入
+ATOMDNS_HASH=$(curl -sL "https://github.com/LianXia233/atomdns-openwrt/releases/download/$ATOMDNS_TAG/SOURCE_SHA256SUMS" | awk '$2 ~ /x86_64/ {print $1}')
+[ -n "$ATOMDNS_HASH" ] || { echo "atomdns hash fetch failed"; exit 1; }
+sed -i "s|^PKG_HASH.x86_64:=.*|PKG_HASH.x86_64:=$ATOMDNS_HASH|" package/atomdns/Makefile
+grep -q "^PKG_HASH.x86_64:=$ATOMDNS_HASH" package/atomdns/Makefile || { echo "atomdns PKG_HASH injection failed"; exit 1; }
+echo "atomdns: $ATOMDNS_TAG hash $ATOMDNS_HASH"
 # 去掉 init 的 START：固件内不自动启动、不接管 DNS（与原 mosdns 的 opt-in 行为一致），要用在 LuCI 服务->AtomDNS 手动启动
 mkdir -p package/atomdns/patches
 cat > package/atomdns/patches/001-no-autostart.patch <<'PATCHEOF'
