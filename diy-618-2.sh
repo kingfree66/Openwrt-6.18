@@ -159,4 +159,36 @@ grep -q '^PKG_MIRROR_HASH:=da5af052265fbfba7a11ee4195257f9bc13f44d054d8fdcbace06
 sed -i '/+PACKAGE_\$(PKG_NAME)_INCLUDE_Http_Proxy:3proxy/d' ./package/ssr/luci-app-ssr-plus/Makefile
 grep -q '3proxy' ./package/ssr/luci-app-ssr-plus/Makefile && { echo "ERROR: 3proxy 依赖去除失败"; exit 1; }
 
+# Rust 工具链上游迁移适配（helloworld / openwrt-passwall-packages）
+# openwrt/packages 2026-12-16（3a9f8b5d42）删除 lang/rust，rust 工具链移入
+# openwrt 核心：include/rust-package.mk + tools/rust + libstd-rust，
+# USE_RUST_TOOLCHAIN 默认开（prebuilt）。第三方包仍 include 旧路径
+# feeds/packages/lang/rust/rust-package.mk 并无条件依赖 rust/host，
+# 编译 smartdns 时直接报该文件不存在（run 50708818527 实测，
+# shadowsocks-rust 同因）。逐个改到核心路径：
+# - include 改 $(INCLUDE_DIR)/rust-package.mk（核心版自带
+#   PKG_BUILD_DEPENDS += USE_RUST_TOOLCHAIN:libstd-rust 条件依赖，
+#   故删掉旧的无条件 rust/host 行）
+# - 核心版 cargo 默认 --offline（要求 vendor tarball），第三方包没有，
+#   去掉 --offline 恢复旧行为（编译时在线拉 crates，Actions 有网）
+# - DEPENDS 的 RUST_ARCH_DEPENDS 换 RUST_PKG_DEPENDS（多带
+#   +RUST_PREFER_DYNAMIC:libstd-rust 运行时依赖，默认动态链接 libstd）；
+#   shadow-tls/tuic-client 的 DEPENDS 只有架构约束，手动补同一依赖
+for mk in $(grep -rl 'feeds/packages/lang/rust/rust-package.mk' package --include=Makefile); do
+  echo "rust migration fix: $mk"
+  sed -i -E \
+    -e 's#include \$\(TOPDIR\)/feeds/packages/lang/rust/rust-package\.mk#include $(INCLUDE_DIR)/rust-package.mk\nCARGO_PKG_ARGS:=$(filter-out --offline,$(CARGO_PKG_ARGS))#' \
+    -e '/^PKG_BUILD_DEPENDS:=rust\/host$/d' \
+    -e '/^PKG_BUILD_DEPENDS:=PACKAGE_smartdns-ui:rust\/host$/d' \
+    -e 's/RUST_ARCH_DEPENDS/RUST_PKG_DEPENDS/g' \
+    -e 's/^([[:space:]]*DEPENDS:=@\([^)]*\))$/\1 +RUST_PREFER_DYNAMIC:libstd-rust/' \
+    "$mk"
+done
+if grep -rl 'feeds/packages/lang/rust/rust-package.mk' package --include=Makefile | grep -q .; then
+  echo "ERROR: 仍有 Makefile 引用旧 rust-package.mk 路径"; exit 1
+fi
+if grep -rE '^PKG_BUILD_DEPENDS:=.*rust/host' package --include=Makefile | grep -q .; then
+  echo "ERROR: 仍有 Makefile 无条件依赖 rust/host"; exit 1
+fi
+
 echo "DIY part 2 done"
