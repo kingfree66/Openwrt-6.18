@@ -192,17 +192,30 @@ if grep -rE '^PKG_BUILD_DEPENDS:=.*rust/host' package --include=Makefile | grep 
 fi
 
 # helloworld 等已自行适配核心路径（RUST_MK_DIR 条件 include），旧路径 grep 匹配不到，
-# --offline 没被去掉，cargo 离线拉不到 crates（run 52191508312 shadowsocks-rust 实测：
-# error: no matching package named 'aes' found）。通用兜底：凡 include rust-package.mk
-# 且还没有 filter-out 的 Makefile，补上同一行。
-for mk in $(grep -rl 'rust-package\.mk' package --include=Makefile); do
-  grep -q 'filter-out --offline' "$mk" && continue
-  grep -qE '^include .*rust-package\.mk$' "$mk" || continue
-  echo "rust offline fix: $mk"
-  sed -i -E '/^include .*rust-package\.mk$/a CARGO_PKG_ARGS:=$(filter-out --offline,$(CARGO_PKG_ARGS))' "$mk"
+# 上面整段迁移修补都会被跳过，两个坑先后实测：
+# - --offline 没被去掉，cargo 离线拉不到 crates（run 52191508312 shadowsocks-rust：
+#   error: no matching package named 'aes' found）
+# - DEPENDS 仍是 RUST_ARCH_DEPENDS（只有架构约束），核心版默认动态链接 libstd，
+#   缺 +RUST_PREFER_DYNAMIC:libstd-rust 运行时依赖，打包时报
+#   "Package shadowsocks-rust-sslocal is missing dependencies for libstd-<hash>.so"
+#   （run 52210893861 实测）；shadow-tls/tuic-client 的 DEPENDS 只有架构约束，
+#   同样缺这行。ipt2socks-rs/dns2socks-rust/smartdns-ui 同理。
+# 通用兜底：凡 include rust-package.mk 的 Makefile，一律补齐三项（幂等，
+# 旧路径已修过的重跑无副作用）：去 --offline、RUST_ARCH_DEPENDS 换
+# RUST_PKG_DEPENDS、纯架构约束的 DEPENDS 补 libstd-rust 运行时依赖。
+for mk in $(grep -rlE '^include .*rust-package\.mk$' package --include=Makefile); do
+  echo "rust generic fix: $mk"
+  sed -i -E \
+    -e 's/RUST_ARCH_DEPENDS/RUST_PKG_DEPENDS/g' \
+    -e 's/^([[:space:]]*DEPENDS:=@\([^)]*\))$/\1 +RUST_PREFER_DYNAMIC:libstd-rust/' \
+    "$mk"
+  grep -q 'filter-out --offline' "$mk" || \
+    sed -i -E '/^include .*rust-package\.mk$/a CARGO_PKG_ARGS:=$(filter-out --offline,$(CARGO_PKG_ARGS))' "$mk"
 done
 for mk in $(grep -rlE '^include .*rust-package\.mk$' package --include=Makefile); do
   grep -q 'filter-out --offline' "$mk" || { echo "ERROR: $mk 未去掉 cargo --offline"; exit 1; }
+  grep -q 'RUST_ARCH_DEPENDS' "$mk" && { echo "ERROR: $mk 仍用 RUST_ARCH_DEPENDS，缺 libstd-rust 运行时依赖"; exit 1; }
+  grep -qE 'RUST_PKG_DEPENDS|RUST_PREFER_DYNAMIC:libstd-rust' "$mk" || { echo "ERROR: $mk 缺 libstd-rust 运行时依赖"; exit 1; }
 done
 
 echo "DIY part 2 done"
