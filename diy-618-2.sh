@@ -191,4 +191,18 @@ if grep -rE '^PKG_BUILD_DEPENDS:=.*rust/host' package --include=Makefile | grep 
   echo "ERROR: 仍有 Makefile 无条件依赖 rust/host"; exit 1
 fi
 
+# helloworld 等已自行适配核心路径（RUST_MK_DIR 条件 include），旧路径 grep 匹配不到，
+# --offline 没被去掉，cargo 离线拉不到 crates（run 52191508312 shadowsocks-rust 实测：
+# error: no matching package named 'aes' found）。通用兜底：凡 include rust-package.mk
+# 且还没有 filter-out 的 Makefile，补上同一行。
+for mk in $(grep -rl 'rust-package\.mk' package --include=Makefile); do
+  grep -q 'filter-out --offline' "$mk" && continue
+  grep -qE '^include .*rust-package\.mk$' "$mk" || continue
+  echo "rust offline fix: $mk"
+  sed -i -E '/^include .*rust-package\.mk$/a CARGO_PKG_ARGS:=$(filter-out --offline,$(CARGO_PKG_ARGS))' "$mk"
+done
+for mk in $(grep -rlE '^include .*rust-package\.mk$' package --include=Makefile); do
+  grep -q 'filter-out --offline' "$mk" || { echo "ERROR: $mk 未去掉 cargo --offline"; exit 1; }
+done
+
 echo "DIY part 2 done"
